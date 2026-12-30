@@ -6,6 +6,7 @@
  * SPDX-FileCopyrightText: 2008-2026 HPCS Group <rootsim@googlegroups.com>
  * SPDX-License-Identifier: GPL-3.0-only
  */
+#include <stdlib.h>
 #include <test.h>
 #include <ROOT-Sim/topology.h>
 
@@ -14,9 +15,10 @@ const enum topology_geometry LAST_TOPOLOGY_VALID_VALUE = TOPOLOGY_GRAPH;
 const enum topology_direction LAST_DIRECTION_VALID_VALUE = DIRECTION_SE;
 
 // from random.c
-extern struct {
+struct topology_default_rng {
 	uint64_t state[4];
-} ctx;
+};
+extern struct topology_default_rng *topology_rng_create(void);
 
 
 static int test_init_fini(_unused void *_)
@@ -112,10 +114,13 @@ static int test_torus_nd(_unused void *_)
 
 int test_rng_is_initialized(_unused void *_)
 {
-	test_assert(ctx.state[0] != 0);
-	test_assert(ctx.state[1] != 0);
-	test_assert(ctx.state[2] != 0);
-	test_assert(ctx.state[3] != 0);
+	struct topology_default_rng *rng = topology_rng_create();
+	test_assert(rng != NULL);
+	test_assert(rng->state[0] != 0);
+	test_assert(rng->state[1] != 0);
+	test_assert(rng->state[2] != 0);
+	test_assert(rng->state[3] != 0);
+	free(rng);
 
 	return 0;
 }

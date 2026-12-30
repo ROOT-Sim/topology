@@ -12,5 +12,9 @@
 
 #include <stdint.h>
 
-extern double topology_random(void);
-extern int topology_randomrange(int min, int max);
+struct topology_default_rng {
+	uint64_t state[4];
+};
+
+extern struct topology_default_rng *topology_rng_create(void);
+extern double topology_random(void *ctx);

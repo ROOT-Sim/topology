@@ -47,9 +47,27 @@ enum topology_direction {
 /// An invalid direction, used as error value for the functions which return a LP id
 #define INVALID_DIRECTION UINT64_MAX
 
+/**
+ * @brief Pluggable RNG interface for topology random neighbor selection.
+ *
+ * All callbacks receive the opaque user context pointer (`ctx`) registered
+ * via SetTopologyRNG(). The struct passed to SetTopologyRNG() must remain
+ * valid for the lifetime of the topology (typically `static const`).
+ * - `random` is required and must return a uniform double in [0, 1).
+ * - `rewind` is optional; if NULL, reversibility is not supported.
+ */
+struct topology_rng {
+	double (*random)(void *ctx);
+	void (*rewind)(void *ctx, uint64_t steps);
+};
+
+extern bool SetTopologyRNG(struct topology *topology, const struct topology_rng *rng, void *ctx);
+extern bool IsTopologyReversible(const struct topology *topology);
+
 extern lp_id_t CountRegions(struct topology *topology);
 extern lp_id_t CountDirections(struct topology *topology, lp_id_t from);
 extern lp_id_t GetReceiver(struct topology *topology, lp_id_t from, enum topology_direction direction);
+extern bool GetReceiverReverse(struct topology *topology, lp_id_t from, enum topology_direction direction);
 extern void GetAllReceivers(struct topology *topology, lp_id_t from, lp_id_t *receivers);
 
 extern lp_id_t CountSources(struct topology *topology, lp_id_t me);

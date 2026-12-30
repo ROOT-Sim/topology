@@ -10,6 +10,7 @@
  */
 #include <assert.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -28,6 +29,12 @@ struct graph_node {
 	struct graph_node *prev; /**< Next node in the adjacency list */
 };
 
+/// Default built-in RNG vtable (non-reversible)
+static const struct topology_rng default_topology_rng = {
+	.random = topology_random,
+	.rewind = NULL,
+};
+
 /// The structure describing a topology
 struct topology {
 	lp_id_t regions;                     /**< the number of LPs involved in the topology */
@@ -38,7 +45,21 @@ struct topology {
 	uint32_t num_dimensions;             /**< number of dimensions for N-dimensional topologies */
 	uint32_t *dimensions;                /**< dimension sizes array for N-dimensional topologies */
 	uint32_t *strides;                   /**< coordinate strides for N-dimensional topologies */
+	const struct topology_rng *rng;      /**< Active RNG vtable */
+	void *rng_ctx;                       /**< Active RNG stream context */
 };
+
+static inline double topo_rand(struct topology *topology)
+{
+	if(unlikely(topology->rng == &default_topology_rng && topology->rng_ctx == NULL))
+		topology->rng_ctx = topology_rng_create();
+	return topology->rng->random(topology->rng_ctx);
+}
+
+static inline int topo_rand_range(struct topology *topology, int min, int max)
+{
+	return (int)floor(topo_rand(topology) * (max - min + 1)) + min;
+}
 
 /// Allowed directions to reach a neighbor in a TOPOLOGY_HEXAGON
 static enum topology_direction directions_hexagon[] = {DIRECTION_E, DIRECTION_W, DIRECTION_NE, DIRECTION_NW,
@@ -80,7 +101,7 @@ static lp_id_t get_random_neighbor(lp_id_t from, struct topology *topology, size
 	memcpy(directions_copy, directions, n_directions * sizeof(enum topology_direction));
 
 	for(size_t i = 0; i < n_directions - 1; i++) {
-		size_t j = topology_randomrange((int)i, (int)n_directions - 1);
+		size_t j = topo_rand_range(topology, (int)i, (int)n_directions - 1);
 		enum topology_direction t = directions_copy[j];
 		directions_copy[j] = directions_copy[i];
 		directions_copy[i] = t;
@@ -361,7 +382,7 @@ static lp_id_t get_neighbor_torus_nd(lp_id_t from, struct topology *topology, en
 		return INVALID_DIRECTION;
 
 	if(direction == DIRECTION_RANDOM) {
-		unsigned int r = (unsigned int)topology_randomrange(0, 2 * (int)topology->num_dimensions - 1);
+		unsigned int r = (unsigned int)topo_rand_range(topology, 0, 2 * (int)topology->num_dimensions - 1);
 		unsigned int dim = r / 2;
 		bool fwd = (r % 2 == 0);
 		return GetReceiverND(topology, from, dim, fwd);
@@ -406,11 +427,8 @@ static lp_id_t get_neighbor_mesh(lp_id_t from, struct topology *topology, enum t
 	if(topology->regions == 1)
 		return INVALID_DIRECTION;
 
-	do {
-		ret = (lp_id_t)((double)topology->regions * topology_random());
-	} while(ret == from);
-
-	return ret;
+	ret = (lp_id_t)((double)(topology->regions - 1) * topo_rand(topology));
+	return (ret >= from) ? ret + 1 : ret;
 }
 
 
@@ -419,7 +437,7 @@ static lp_id_t get_neighbor_bidring(lp_id_t from, struct topology *topology, enu
 	assert(topology->geometry == TOPOLOGY_BIDRING);
 
 	if(direction == DIRECTION_RANDOM) {
-		if(topology_random() < 0.5)
+		if(topo_rand(topology) < 0.5)
 			direction = DIRECTION_E;
 		else
 			direction = DIRECTION_W;
@@ -453,7 +471,7 @@ static lp_id_t get_neighbor_star(lp_id_t from, struct topology *topology, enum t
 	}
 
 	if(from == 0)
-		return topology_randomrange(1, (int)(topology->regions - 1));
+		return topo_rand_range(topology, 1, (int)(topology->regions - 1));
 	return 0;
 }
 
@@ -476,7 +494,7 @@ static lp_id_t get_neighbor_graph(lp_id_t from, struct topology *topology, enum 
 	if(list_size(topology->adjacency[from]) == 0)
 		return INVALID_DIRECTION;
 
-	rand = topology_random();
+	rand = topo_rand(topology);
 	adj_node = list_head(topology->adjacency[from]);
 	do {
 		adj_neighbor = adj_node->neighbor;
@@ -666,6 +684,71 @@ bool IsNeighbor(struct topology *topology, lp_id_t from, lp_id_t to)
 	return false;
 }
 
+
+static uint64_t get_receiver_rng_steps(const struct topology *topology, lp_id_t from,
+    enum topology_direction direction)
+{
+	if(direction != DIRECTION_RANDOM || from >= topology->regions)
+		return 0;
+
+	switch(topology->geometry) {
+		case TOPOLOGY_HEXAGON:
+			return 5;
+		case TOPOLOGY_SQUARE:
+		case TOPOLOGY_TORUS:
+			return 3;
+		case TOPOLOGY_TORUS_ND:
+		case TOPOLOGY_BIDRING:
+			return 1;
+		case TOPOLOGY_FCMESH:
+			return topology->regions > 1 ? 1 : 0;
+		case TOPOLOGY_RING:
+			return 0;
+		case TOPOLOGY_STAR:
+			return from == 0 ? 1 : 0;
+		case TOPOLOGY_GRAPH:
+			return list_size(topology->adjacency[from]) > 0 ? 1 : 0;
+	}
+	return 0;
+}
+
+bool SetTopologyRNG(struct topology *topology, const struct topology_rng *rng, void *ctx)
+{
+	if(unlikely(topology == NULL))
+		return false;
+	if(rng != NULL && rng->random == NULL)
+		return false;
+
+	if(topology->rng == &default_topology_rng) {
+		free(topology->rng_ctx);
+		topology->rng_ctx = NULL;
+	}
+
+	if(rng == NULL) {
+		topology->rng = &default_topology_rng;
+		topology->rng_ctx = NULL;
+	} else {
+		topology->rng = rng;
+		topology->rng_ctx = ctx;
+	}
+	return true;
+}
+
+bool IsTopologyReversible(const struct topology *topology)
+{
+	return topology != NULL && topology->rng->rewind != NULL;
+}
+
+bool GetReceiverReverse(struct topology *topology, lp_id_t from, enum topology_direction direction)
+{
+	if(unlikely(topology == NULL || from >= topology->regions || topology->rng->rewind == NULL))
+		return false;
+
+	uint64_t steps = get_receiver_rng_steps(topology, from, direction);
+	if(steps > 0)
+		topology->rng->rewind(topology->rng_ctx, steps);
+	return true;
+}
 
 lp_id_t GetReceiver(struct topology *topology, lp_id_t from, enum topology_direction direction)
 {
@@ -956,6 +1039,8 @@ struct topology *vInitializeTopology(enum topology_geometry geometry, int argc, 
 	topology->geometry = geometry;
 	topology->width = width;
 	topology->height = height;
+	topology->rng = &default_topology_rng;
+	topology->rng_ctx = NULL;
 
 	if(geometry == TOPOLOGY_TORUS_ND) {
 		topology->num_dimensions = n_dims;
@@ -1018,6 +1103,8 @@ void ReleaseTopology(struct topology *topology)
 		free(topology->dimensions);
 		free(topology->strides);
 	}
+	if(topology->rng == &default_topology_rng)
+		free(topology->rng_ctx);
 	free(topology);
 }
 

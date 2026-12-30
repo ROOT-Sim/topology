@@ -29,3 +29,7 @@ target_link_libraries(test_planar rstopology)
 test_program(rings rings.c)
 
 target_link_libraries(test_rings rstopology)
+
+test_program(reversible reversible.c)
+
+target_link_libraries(test_reversible rstopology)

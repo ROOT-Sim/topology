@@ -12,7 +12,9 @@
  */
 #include <assert.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -53,9 +55,8 @@ int gettimeofday(struct timeval *tp, void *tzp)
 #include <random.h>
 #include <xxtea.h>
 
-struct {
-	uint64_t state[4];
-} ctx = {0};
+static uint64_t master_seed = 0;
+static _Atomic uint64_t next_stream_id = 1;
 
 // clang-format off
 static const uint32_t xxtea_seeding_key[4] = {
@@ -98,31 +99,40 @@ static void init(void)
 {
 	struct timeval t;
 	gettimeofday(&t, NULL);
-	uint64_t master_seed = ((t.tv_sec * 1000000ULL + t.tv_usec) * 1000) % INT64_MAX;
+	master_seed = ((t.tv_sec * 1000000ULL + t.tv_usec) * 1000) % INT64_MAX;
+}
 
-	ctx.state[0] = 1;
-	ctx.state[1] = master_seed;
-	ctx.state[2] = 1;
-	ctx.state[3] = master_seed;
-	xxtea_encode((uint32_t *)ctx.state, 8, xxtea_seeding_key);
+struct topology_default_rng *topology_rng_create(void)
+{
+	struct topology_default_rng *ctx = malloc(sizeof(*ctx));
+	if(unlikely(ctx == NULL))
+		return NULL;
+
+	uint64_t stream = atomic_fetch_add_explicit(&next_stream_id, 1, memory_order_relaxed);
+	ctx->state[0] = stream;
+	ctx->state[1] = master_seed;
+	ctx->state[2] = stream;
+	ctx->state[3] = master_seed;
+	xxtea_encode((uint32_t *)ctx->state, 8, xxtea_seeding_key);
+	return ctx;
 }
 
 /**
  * @brief Return a random 64-bit value
  * @return The random number
  */
-static uint64_t topology_randomU64(void)
+static uint64_t topology_randomU64(struct topology_default_rng *ctx)
 {
-	return random_u64(ctx.state);
+	return random_u64(ctx->state);
 }
 
 /**
- * @brief Return a random value in [0,1] according to a uniform distribution
+ * @brief Return a random value in [0,1) according to a uniform distribution
  * @return The random number
  */
-double topology_random(void)
+double topology_random(void *ctx)
 {
-	uint64_t u_val = topology_randomU64();
+	uint64_t u_val = topology_randomU64((struct topology_default_rng *)ctx);
 	if(unlikely(!u_val))
 		return 0.0;
 
@@ -136,9 +146,4 @@ double topology_random(void)
 
 	memcpy(&ret, &u_val, sizeof(double));
 	return ret;
-}
-
-int topology_randomrange(int min, int max)
-{
-	return (int)floor(topology_random() * (max - min + 1)) + min;
 }
