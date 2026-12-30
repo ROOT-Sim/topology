@@ -28,6 +28,7 @@ enum topology_geometry {
 	TOPOLOGY_STAR,		//!< a star shaped topology
 	TOPOLOGY_FCMESH,	//!< a fully-connected mesh
 	TOPOLOGY_GRAPH,		//!< a (weighted) graph topology
+	TOPOLOGY_TORUS_ND,	//!< an n-dimensional torus topology
 };
 
 enum topology_direction {
@@ -60,6 +61,12 @@ extern bool IsNeighbor(struct topology *topology, lp_id_t from, lp_id_t to);
 extern bool NormalizeLinkProbabilities(struct topology *topology);
 bool SetTopologyLinkData(struct topology *topology, lp_id_t from, lp_id_t to, void *data);
 void *GetTopologyLinkData(struct topology *topology, lp_id_t from, lp_id_t to);
+
+extern lp_id_t GetReceiverND(struct topology *topology, lp_id_t from, unsigned int dimension, bool forward);
+extern void GetCoordinatesND(struct topology *topology, lp_id_t id, unsigned int *coords);
+extern lp_id_t GetIdFromCoordinatesND(struct topology *topology, const unsigned int *coords);
+extern unsigned int GetNumDimensions(struct topology *topology);
+extern unsigned int GetDimensionSize(struct topology *topology, unsigned int dimension);
 
 
 // The following trick belongs to Laurent Deniau at CERN.

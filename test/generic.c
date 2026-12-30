@@ -62,6 +62,54 @@ static int test_init_fini(_unused void *_)
 	return 0;
 }
 
+static int test_torus_nd(_unused void *_)
+{
+	test_assert(InitializeTopology(TOPOLOGY_TORUS_ND, 0) == NULL);
+	test_assert(InitializeTopology(TOPOLOGY_TORUS_ND, 2, 0, 4) == NULL);
+	test_assert(InitializeTopology(TOPOLOGY_TORUS_ND, 2, 4, 0) == NULL);
+
+	// 3D torus 4 x 4 x 4 (64 regions)
+	struct topology *t3 = InitializeTopology(TOPOLOGY_TORUS_ND, 3, 4, 4, 4);
+	test_assert(t3 != NULL);
+	test_assert(CountRegions(t3) == 64);
+	test_assert(GetNumDimensions(t3) == 3);
+	test_assert(GetDimensionSize(t3, 0) == 4);
+	test_assert(GetDimensionSize(t3, 1) == 4);
+	test_assert(GetDimensionSize(t3, 2) == 4);
+	test_assert(CountDirections(t3, 0) == 6);
+
+	for(lp_id_t i = 0; i < 64; i++) {
+		unsigned int coords[3];
+		GetCoordinatesND(t3, i, coords);
+		test_assert(coords[0] < 4 && coords[1] < 4 && coords[2] < 4);
+		lp_id_t roundtrip = GetIdFromCoordinatesND(t3, coords);
+		test_assert(roundtrip == i);
+
+		lp_id_t recvs[6];
+		GetAllReceivers(t3, i, recvs);
+		for(unsigned int d = 0; d < 6; d++) {
+			test_assert(recvs[d] < 64);
+			test_assert(IsNeighbor(t3, i, recvs[d]));
+		}
+	}
+
+	// 2D torus via TOPOLOGY_TORUS_ND should match TOPOLOGY_TORUS
+	struct topology *t2_nd = InitializeTopology(TOPOLOGY_TORUS_ND, 2, 5, 5);
+	struct topology *t2_std = InitializeTopology(TOPOLOGY_TORUS, 5, 5);
+	test_assert(t2_nd != NULL && t2_std != NULL);
+	test_assert(CountRegions(t2_nd) == CountRegions(t2_std));
+
+	for(lp_id_t i = 0; i < 25; i++) {
+		test_assert(CountDirections(t2_nd, i) == CountDirections(t2_std, i));
+	}
+
+	ReleaseTopology(t3);
+	ReleaseTopology(t2_nd);
+	ReleaseTopology(t2_std);
+
+	return 0;
+}
+
 int test_rng_is_initialized(_unused void *_)
 {
 	test_assert(ctx.state[0] != 0);
@@ -76,4 +124,5 @@ int main(void)
 {
 	test("RNG is initialized", test_rng_is_initialized, NULL);
 	test("Topology initialization and release", test_init_fini, NULL);
+	test("N-Dimensional Torus topology", test_torus_nd, NULL);
 }
