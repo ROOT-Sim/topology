@@ -35,6 +35,9 @@ struct topology {
 	uint32_t height;                     /**< the height of the grid */
 	enum topology_geometry geometry;     /**< the topology geometry */
 	list(struct graph_node) * adjacency; /**< Adjacency list for the graph topology */
+	uint32_t num_dimensions;             /**< number of dimensions for N-dimensional topologies */
+	uint32_t *dimensions;                /**< dimension sizes array for N-dimensional topologies */
+	uint32_t *strides;                   /**< coordinate strides for N-dimensional topologies */
 };
 
 /// Allowed directions to reach a neighbor in a TOPOLOGY_HEXAGON
@@ -292,6 +295,89 @@ static lp_id_t get_neighbor_torus(lp_id_t from, struct topology *topology, enum 
 }
 
 
+lp_id_t GetReceiverND(struct topology *topology, lp_id_t from, unsigned int dimension, bool forward)
+{
+	if(unlikely(topology == NULL || topology->geometry != TOPOLOGY_TORUS_ND || from >= topology->regions))
+		return INVALID_DIRECTION;
+	if(unlikely(dimension >= topology->num_dimensions))
+		return INVALID_DIRECTION;
+
+	uint32_t dim_size = topology->dimensions[dimension];
+	uint32_t stride = topology->strides[dimension];
+	uint32_t coord = (uint32_t)((from / stride) % dim_size);
+	uint32_t new_coord;
+
+	if(forward) {
+		new_coord = (coord + 1) % dim_size;
+	} else {
+		new_coord = (coord + dim_size - 1) % dim_size;
+	}
+
+	return from + (lp_id_t)((int64_t)new_coord - (int64_t)coord) * stride;
+}
+
+void GetCoordinatesND(struct topology *topology, lp_id_t id, unsigned int *coords)
+{
+	if(unlikely(topology == NULL || coords == NULL || topology->geometry != TOPOLOGY_TORUS_ND))
+		return;
+
+	for(unsigned int d = 0; d < topology->num_dimensions; d++) {
+		coords[d] = (unsigned int)((id / topology->strides[d]) % topology->dimensions[d]);
+	}
+}
+
+lp_id_t GetIdFromCoordinatesND(struct topology *topology, const unsigned int *coords)
+{
+	if(unlikely(topology == NULL || coords == NULL || topology->geometry != TOPOLOGY_TORUS_ND))
+		return INVALID_DIRECTION;
+
+	lp_id_t id = 0;
+	for(unsigned int d = 0; d < topology->num_dimensions; d++) {
+		if(coords[d] >= topology->dimensions[d])
+			return INVALID_DIRECTION;
+		id += (lp_id_t)coords[d] * topology->strides[d];
+	}
+	return id;
+}
+
+unsigned int GetNumDimensions(struct topology *topology)
+{
+	if(topology && topology->geometry == TOPOLOGY_TORUS_ND)
+		return topology->num_dimensions;
+	return 0;
+}
+
+unsigned int GetDimensionSize(struct topology *topology, unsigned int dimension)
+{
+	if(topology && topology->geometry == TOPOLOGY_TORUS_ND && dimension < topology->num_dimensions)
+		return topology->dimensions[dimension];
+	return 0;
+}
+
+static lp_id_t get_neighbor_torus_nd(lp_id_t from, struct topology *topology, enum topology_direction direction)
+{
+	assert(topology->geometry == TOPOLOGY_TORUS_ND);
+	if(from >= topology->regions)
+		return INVALID_DIRECTION;
+
+	if(direction == DIRECTION_RANDOM) {
+		unsigned int r = (unsigned int)topology_randomrange(0, 2 * (int)topology->num_dimensions - 1);
+		unsigned int dim = r / 2;
+		bool fwd = (r % 2 == 0);
+		return GetReceiverND(topology, from, dim, fwd);
+	}
+
+	unsigned int dir_idx = (unsigned int)direction;
+	if(dir_idx < 2 * topology->num_dimensions) {
+		unsigned int dim = dir_idx / 2;
+		bool fwd = (dir_idx % 2 == 0);
+		return GetReceiverND(topology, from, dim, fwd);
+	}
+
+	return INVALID_DIRECTION;
+}
+
+
 /**
  * @brief Given an id in a TOPOLOGY_FCMESH map, get the id of a neighbor.
  *
@@ -437,6 +523,10 @@ lp_id_t CountDirections(struct topology *topology, lp_id_t from)
 			assert(topology->geometry == TOPOLOGY_TORUS);
 			return 4;
 
+		case TOPOLOGY_TORUS_ND:
+			assert(topology->geometry == TOPOLOGY_TORUS_ND);
+			return 2 * topology->num_dimensions;
+
 		case TOPOLOGY_SQUARE:
 			assert(topology->geometry == TOPOLOGY_SQUARE);
 			neighbors = 4;
@@ -509,6 +599,15 @@ bool IsNeighbor(struct topology *topology, lp_id_t from, lp_id_t to)
 			for(unsigned i = 0; i < DIRECTION_NE; i++)
 				if(get_neighbor_torus(from, topology, i) == to)
 					return true;
+			break;
+
+		case TOPOLOGY_TORUS_ND:
+			assert(topology->geometry == TOPOLOGY_TORUS_ND);
+			for(unsigned int d = 0; d < topology->num_dimensions; ++d) {
+				if(GetReceiverND(topology, from, d, true) == to ||
+				   GetReceiverND(topology, from, d, false) == to)
+					return true;
+			}
 			break;
 
 		case TOPOLOGY_SQUARE:
@@ -585,6 +684,9 @@ lp_id_t GetReceiver(struct topology *topology, lp_id_t from, enum topology_direc
 		case TOPOLOGY_TORUS:
 			return get_neighbor_torus(from, topology, direction);
 
+		case TOPOLOGY_TORUS_ND:
+			return get_neighbor_torus_nd(from, topology, direction);
+
 		case TOPOLOGY_FCMESH:
 			return get_neighbor_mesh(from, topology, direction);
 
@@ -635,6 +737,13 @@ void GetAllReceivers(struct topology *topology, lp_id_t from, lp_id_t *receivers
 				lp_id_t receiver = GetReceiver(topology, from, directions_square_torus[i]);
 				if(receiver != INVALID_DIRECTION)
 					*receivers++ = receiver;
+			}
+			break;
+
+		case TOPOLOGY_TORUS_ND:
+			for(unsigned int d = 0; d < topology->num_dimensions; ++d) {
+				*receivers++ = GetReceiverND(topology, from, d, true);
+				*receivers++ = GetReceiverND(topology, from, d, false);
 			}
 			break;
 
@@ -758,6 +867,9 @@ struct topology *vInitializeTopology(enum topology_geometry geometry, int argc, 
 	unsigned regions;
 	unsigned width = 0;
 	unsigned height = 0;
+	unsigned n_dims = 0;
+	uint32_t *dims = NULL;
+	uint32_t *strides = NULL;
 
 	// Take the proper number of parameters
 	va_list args;
@@ -774,6 +886,45 @@ struct topology *vInitializeTopology(enum topology_geometry geometry, int argc, 
 			height = va_arg(args, unsigned);
 			width = va_arg(args, unsigned);
 			regions = width * height;
+			break;
+		case TOPOLOGY_TORUS_ND:
+			if(argc < 2) {
+				fprintf(stderr, "[ERROR] Wrong number of parameters to InitializeTopology.\n");
+				goto out;
+			}
+			n_dims = va_arg(args, unsigned);
+			if(n_dims == 0 || argc != 1 + (int)n_dims) {
+				fprintf(stderr, "[ERROR] Wrong number of parameters to InitializeTopology.\n");
+				goto out;
+			}
+			dims = malloc(sizeof(uint32_t) * n_dims);
+			strides = malloc(sizeof(uint32_t) * n_dims);
+			if(dims == NULL || strides == NULL) {
+				free(dims);
+				free(strides);
+				dims = NULL;
+				strides = NULL;
+				goto out;
+			}
+			regions = 1;
+			for(unsigned d = 0; d < n_dims; d++) {
+				dims[d] = va_arg(args, unsigned);
+				if(dims[d] == 0) {
+					free(dims);
+					free(strides);
+					dims = NULL;
+					strides = NULL;
+					regions = 0;
+					goto out;
+				}
+				regions *= dims[d];
+			}
+			strides[n_dims - 1] = 1;
+			for(int d = (int)n_dims - 2; d >= 0; d--) {
+				strides[d] = strides[d + 1] * dims[d + 1];
+			}
+			width = dims[n_dims - 1];
+			height = (n_dims > 1) ? dims[n_dims - 2] : 1;
 			break;
 		case TOPOLOGY_RING:
 		case TOPOLOGY_BIDRING:
@@ -798,13 +949,19 @@ struct topology *vInitializeTopology(enum topology_geometry geometry, int argc, 
 
 	topology = malloc(sizeof(*topology));
 	if(topology == NULL)
-		goto out;
+		goto err1;
 	memset(topology, 0, sizeof(*topology));
 
 	topology->regions = regions;
 	topology->geometry = geometry;
 	topology->width = width;
 	topology->height = height;
+
+	if(geometry == TOPOLOGY_TORUS_ND) {
+		topology->num_dimensions = n_dims;
+		topology->dimensions = dims;
+		topology->strides = strides;
+	}
 
 	// In case of a graph, allocate empty adjacency lists for all nodes
 	size_t i; // This is global for error recovery below, at label err2.
@@ -831,6 +988,10 @@ err2:
 	free(topology->adjacency);
 
 err1:
+	if(dims)
+		free(dims);
+	if(strides)
+		free(strides);
 	free(topology);
 	topology = NULL;
 	goto out;
@@ -839,6 +1000,9 @@ err1:
 
 void ReleaseTopology(struct topology *topology)
 {
+	if(topology == NULL)
+		return;
+
 	if(topology->geometry == TOPOLOGY_GRAPH && topology->adjacency != NULL) {
 		for(size_t i = 0; i < topology->regions; i++) {
 			struct graph_node *curr;
@@ -849,6 +1013,10 @@ void ReleaseTopology(struct topology *topology)
 			free(topology->adjacency[i]);
 		}
 		free(topology->adjacency);
+	}
+	if(topology->geometry == TOPOLOGY_TORUS_ND) {
+		free(topology->dimensions);
+		free(topology->strides);
 	}
 	free(topology);
 }
